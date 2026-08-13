@@ -13,15 +13,15 @@ interface Point {
 }
 
 const GRID_COLS_BY_DIFFICULTY: Record<Difficulty, number> = {
-  easy: 9,
-  medium: 13,
-  hard: 17,
+  easy: 11,
+  medium: 16,
+  hard: 21,
 };
 
 const JITTER_FACTOR: Record<PuzzleStyle, number> = {
-  organic: 0.34,
+  organic: 0.28,
   geometric: 0.07,
-  abstract: 0.2,
+  abstract: 0.16,
   poster: 0.04,
 };
 
@@ -54,6 +54,42 @@ function centroid(points: Point[]): Point {
   const x = points.reduce((s, p) => s + p.x, 0) / points.length;
   const y = points.reduce((s, p) => s + p.y, 0) / points.length;
   return { x, y };
+}
+
+/** Relative luminance (0 = black, 1 = white) used to split the palette into
+ * a "dark" and "light" cluster so the message reads by clear value contrast
+ * against the field, regardless of which hues a style happens to use. */
+function luminance(hex: string): number {
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** Samples a regular grid of points across a region's bounding box (rather
+ * than just its corners, which are shared with neighbouring cells and give
+ * a noisy signal) to estimate how much of the region overlaps the hidden
+ * text mask. */
+function textCoverage(points: Point[], mask: TextMask): number {
+  const minX = Math.min(...points.map((p) => p.x));
+  const maxX = Math.max(...points.map((p) => p.x));
+  const minY = Math.min(...points.map((p) => p.y));
+  const maxY = Math.max(...points.map((p) => p.y));
+
+  const SAMPLES = 4;
+  let inside = 0;
+  let total = 0;
+  for (let i = 0; i < SAMPLES; i++) {
+    for (let j = 0; j < SAMPLES; j++) {
+      const fx = (i + 0.5) / SAMPLES;
+      const fy = (j + 0.5) / SAMPLES;
+      const x = minX + fx * (maxX - minX);
+      const y = minY + fy * (maxY - minY);
+      if (mask.isInside(x, y)) inside++;
+      total++;
+    }
+  }
+  return total === 0 ? 0 : inside / total;
 }
 
 interface BuildRegionsParams {
@@ -103,14 +139,16 @@ export function buildRegions({
     verts.push(row);
   }
 
-  // Split the palette into "message" colours (favoured inside the
-  // letterforms) and "field" colours (favoured in the background). Multiple
-  // colours on each side keep the composition textured rather than flat.
-  const textCount = Math.max(1, Math.min(palette.length - 1, Math.ceil(palette.length / 2) - (palette.length > 5 ? 1 : 0)));
-  const textColours = palette.slice(0, Math.max(1, textCount));
-  const fieldColours = palette.slice(textColours.length).length
-    ? palette.slice(textColours.length)
-    : [palette[palette.length - 1]];
+  // Split the palette into "message" colours and "field" colours by
+  // luminance (darkest cluster vs lightest cluster), not palette order —
+  // this guarantees strong value contrast between the two, so the message
+  // reads clearly no matter which hues a given style happens to use. The
+  // message side is kept intentionally small (2-3 colours) so the letters
+  // read as one cohesive shape rather than a patchwork of unrelated hues.
+  const byLuminance = [...palette].sort((a, b) => luminance(a.hex) - luminance(b.hex));
+  const textCount = Math.max(2, Math.min(palette.length - 2, Math.round(palette.length * 0.35)));
+  const textColours = byLuminance.slice(0, textCount);
+  const fieldColours = byLuminance.slice(textCount);
 
   const blockSize = cellSize * (style === "organic" ? 3 : 2.2);
 
@@ -129,13 +167,8 @@ export function buildRegions({
 
   const emit = (points: Point[], organic: boolean, salt: string) => {
     const c = centroid(points);
-    // Sample a few points across the shape (not just the centroid) so a
-    // region that straddles a letter edge is classified by majority cover.
-    const samplePoints = [c, ...points];
-    const insideVotes = samplePoints.filter((p) =>
-      mask.isInside(p.x, p.y)
-    ).length;
-    const isText = insideVotes / samplePoints.length > 0.4;
+    const coverage = textCoverage(points, mask);
+    const isText = coverage > 0.3;
     const colour = pickColour(isText, c.x, c.y, salt);
     regions.push({
       id: `region-${String(idx++).padStart(4, "0")}`,

@@ -47,6 +47,13 @@ const STYLE_PALETTES: Record<PuzzleStyle, PaletteColor[]> = {
   ],
 };
 
+function luminance(hex: string): number {
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
 export function buildPalette(
   style: PuzzleStyle,
   numColours: number,
@@ -55,13 +62,28 @@ export function buildPalette(
   const base = STYLE_PALETTES[style];
   const count = Math.min(Math.max(numColours, 4), base.length);
 
-  // Deterministically shuffle (Fisher-Yates using the seeded RNG) then trim,
-  // so different seeds surface different colour subsets/orderings.
-  const shuffled = [...base];
-  for (let i = shuffled.length - 1; i > 0; i--) {
+  // Pick a spread of colours across the light-to-dark range (stratified by
+  // luminance) rather than a pure random subset. A random subset can, by
+  // chance, land on colours that are all similar lightness, which makes it
+  // impossible for the generator to later carve out a high-contrast "message
+  // vs field" split — this guarantees every generated palette has real
+  // light/dark range to work with.
+  const byLuminance = [...base].sort((a, b) => luminance(a.hex) - luminance(b.hex));
+  const pickedIndices = new Set<number>();
+  for (let i = 0; i < count; i++) {
+    const t = count === 1 ? 0 : i / (count - 1);
+    let idx = Math.round(t * (byLuminance.length - 1));
+    while (pickedIndices.has(idx) && idx < byLuminance.length - 1) idx++;
+    pickedIndices.add(idx);
+  }
+  const picked = Array.from(pickedIndices).map((i) => byLuminance[i]);
+
+  // Shuffle the picked set (seeded) purely for legend/number ordering
+  // variety — this doesn't affect the light/dark spread above.
+  for (let i = picked.length - 1; i > 0; i--) {
     const j = rng.int(0, i + 1);
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    [picked[i], picked[j]] = [picked[j], picked[i]];
   }
 
-  return shuffled.slice(0, count).map((c, i) => ({ ...c, number: i + 1 }));
+  return picked.map((c, i) => ({ ...c, number: i + 1 }));
 }
